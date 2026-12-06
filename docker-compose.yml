@@ -1,0 +1,63 @@
+# Автосервис жүйесі: қолданба (Flask) + PostgreSQL
+name: autoservice
+
+services:
+  db:
+    image: postgres:16.4-alpine
+    container_name: autoservice-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data   # атаулы том: контейнер жойылса да деректер қалады
+    networks:
+      - backend                            # тек ішкі желі, порт сыртқа ашылмайды
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 256m
+    cpus: 0.5
+    security_opt:
+      - no-new-privileges:true
+
+  app:
+    build: ./app
+    image: autoservice-app:1.0
+    container_name: autoservice-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy         # ДҚ дайын болғанша қолданба іске қосылмайды
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      VAT_RATE: ${VAT_RATE:-0.12}
+      DEFAULT_HOURLY_RATE: ${DEFAULT_HOURLY_RATE:-5000}
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    networks:
+      - frontend
+      - backend
+    read_only: true                        # файлдық жүйе тек оқуға
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.5
+
+networks:
+  frontend: {}                             # сыртқы әлемге шығатын желі
+  backend:
+    internal: true                         # оқшауланған ішкі желі (интернетсіз)
+
+volumes:
+  pgdata:
