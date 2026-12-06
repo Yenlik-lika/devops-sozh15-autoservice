@@ -1,0 +1,166 @@
+name: SOZH15 full demo (Docker Compose, backup, failure, audit)
+
+on:
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16.4-alpine
+        env:
+          POSTGRES_USER: autoservice
+          POSTGRES_PASSWORD: autoservice
+          POSTGRES_DB: autoservice_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U autoservice"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://autoservice:autoservice@localhost:5432/autoservice_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: "0. Құралдарды орнату"
+        run: |
+          mkdir -p logs shots
+          pip install -r app/requirements-dev.txt pillow playwright
+          sudo apt-get update -qq && sudo apt-get install -y -qq fonts-dejavu-core jq >/dev/null
+          python -m playwright install --with-deps chromium >/dev/null
+          git log --oneline -3
+
+      - name: "1. Linting (flake8)"
+        run: |
+          { echo '$ cd app && flake8 .'; (cd app && flake8 . && echo "flake8: ескертулер жоқ"); } 2>&1 | tee logs/01-lint.txt
+
+      - name: "2. Автотесттер (pytest)"
+        run: |
+          { echo '$ cd app && pytest -v'; (cd app && pytest -v); } 2>&1 | tee logs/02-tests.txt
+
+      - name: "3. Docker бейнесі (қабаттар, кэш, non-root)"
+        run: |
+          {
+            echo '$ docker build -t autoservice-app:1.0 ./app'
+            docker build --progress=plain -t autoservice-app:1.0 ./app 2>&1 | tail -22
+            echo; echo '$ docker images autoservice-app'
+            docker images autoservice-app
+            echo; echo '$ docker history autoservice-app:1.0'
+            docker history --format 'table {{.CreatedBy}}\t{{.Size}}' autoservice-app:1.0 | cut -c1-110 | head -12
+            echo; echo '$ docker run --rm --entrypoint id autoservice-app:1.0'
+            docker run --rm --entrypoint id autoservice-app:1.0
+          } 2>&1 | tee logs/03-docker-build.txt
+          {
+            echo '# Код өзгергенде тәуелділік қабаты кэштен алынады:'
+            echo '$ echo "# change" >> app/app.py && docker build ./app'
+            echo "# change" >> app/app.py
+            docker build --progress=plain -t autoservice-app:1.0 ./app 2>&1 | grep -E 'CACHED|DONE|pip install|COPY' | head -14
+            git checkout app/app.py
+          } 2>&1 | tee logs/03b-docker-cache.txt
+
+      - name: "4. Орналастыру (deploy.sh)"
+        run: |
+          { echo '$ ./scripts/deploy.sh'; ./scripts/deploy.sh; } 2>&1 | tee logs/04-deploy.txt
+
+      - name: "5. API: демо-деректер және құнды есептеу"
+        run: |
+          {
+            echo '$ ./scripts/seed.sh'
+            ./scripts/seed.sh
+            echo; echo '$ curl -s localhost:8080/health'
+            curl -s localhost:8080/health
+          } 2>&1 | tee logs/05-api.txt
+
+      - name: "6. Мониторинг: docker stats, /health, логтарды сүзу"
+        run: |
+          {
+            echo '$ ./scripts/load.sh 300 &   # жүктеме кезінде'
+            ./scripts/load.sh 300 >/dev/null 2>&1 &
+            sleep 2
+            echo '$ docker stats --no-stream'
+            docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}'
+            wait
+            echo; echo '$ ./scripts/status.sh'
+            ./scripts/status.sh
+          } 2>&1 | tee logs/06-monitoring.txt
+          {
+            echo '# Әдейі қате сұраныстар жібереміз (400, 404, 409):'
+            curl -s -o /dev/null -w 'POST /clients (телефонсыз) -> %{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{"full_name":"X"}' localhost:8080/clients
+            curl -s -o /dev/null -w 'GET /orders/9999 -> %{http_code}\n' localhost:8080/orders/9999
+            curl -s -o /dev/null -w 'PATCH /orders/1/status (done->new) -> %{http_code}\n' -X PATCH -H 'Content-Type: application/json' -d '{"status":"new"}' localhost:8080/orders/1/status
+            echo; echo '$ docker compose logs app | grep -E "level=(WARNING|ERROR)"'
+            docker compose logs --no-color app | grep -E 'level=(WARNING|ERROR)' | sed 's/^autoservice-app  | //' | tail -8
+            echo; echo '$ ... | grep -oE "status=[0-9]+" | sort | uniq -c'
+            docker compose logs --no-color app | grep -oE 'status=[0-9]+' | sort | uniq -c
+          } 2>&1 | tee logs/06b-log-filter.txt
+
+      - name: "7. Резервтік көшіру (backup.sh)"
+        run: |
+          { echo '$ ./scripts/backup.sh'; ./scripts/backup.sh; } 2>&1 | tee logs/07-backup.txt
+
+      - name: "8. Апатты модельдеу (db тоқтайды)"
+        run: |
+          { echo '$ ./scripts/simulate-failure.sh'; ./scripts/simulate-failure.sh; } 2>&1 | tee logs/08-failure.txt
+
+      - name: "9. Қалпына келтіру (тест ДҚ және негізгі ДҚ)"
+        run: |
+          counts() { docker compose exec -T db sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -At -F ' = ' -c \"SELECT 'clients', count(*) FROM clients UNION ALL SELECT 'orders', count(*) FROM orders UNION ALL SELECT 'order_items', count(*) FROM order_items\""; }
+          f="$(cat backups/.last)"
+          {
+            echo '--- 1) Көшірме алынғандағы күй (негізгі ДҚ)'; counts
+            echo; echo "\$ ./scripts/restore.sh $f test   # тексеру: уақытша ДҚ-ға"
+            ./scripts/restore.sh "$f" test
+            echo; echo '--- 2) ДЕРЕКТЕР ЖОЙЫЛУЫН модельдеу (TRUNCATE)'
+            docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "TRUNCATE order_items, orders, cars, clients, mechanics RESTART IDENTITY CASCADE"'
+            counts
+            echo "GET /orders -> $(curl -s localhost:8080/orders)"
+            echo; echo "\$ ./scripts/restore.sh $f main   # негізгі ДҚ-ны қалпына келтіру"
+            ./scripts/restore.sh "$f" main
+            echo; echo '--- 3) Қалпына келтіруден кейін'; counts
+            echo "GET /orders -> $(curl -s localhost:8080/orders | jq length) тапсырыс"
+          } 2>&1 | tee logs/09-restore.txt
+
+      - name: "10. Қауіпсіздік аудиті (audit.sh)"
+        run: |
+          { echo '$ ./scripts/audit.sh'; ./scripts/audit.sh; } 2>&1 | tee logs/10-audit.txt
+
+      - name: "11. Скриншоттар (веб-бет + терминал)"
+        run: |
+          python ci/screens.py http://localhost:8080
+          python ci/term.py logs/01-lint.txt shots/t01-lint.png "flake8 — синтаксистік талдау"
+          python ci/term.py logs/02-tests.txt shots/t02-tests.png "pytest — автотесттер"
+          python ci/term.py logs/03-docker-build.txt shots/t03-docker-build.png "docker build — бейнені жинау"
+          python ci/term.py logs/03b-docker-cache.txt shots/t03b-docker-cache.png "docker build — қабаттар кэші"
+          python ci/term.py logs/04-deploy.txt shots/t04-deploy.png "deploy.sh — орналастыру"
+          python ci/term.py logs/05-api.txt shots/t05-api.png "seed.sh — API және құнды есептеу"
+          python ci/term.py logs/06-monitoring.txt shots/t06-monitoring.png "docker stats және status.sh"
+          python ci/term.py logs/06b-log-filter.txt shots/t06b-log-filter.png "docker compose logs — сүзу"
+          python ci/term.py logs/07-backup.txt shots/t07-backup.png "backup.sh"
+          python ci/term.py logs/08-failure.txt shots/t08-failure.png "simulate-failure.sh"
+          python ci/term.py logs/09-restore.txt shots/t09-restore.png "restore.sh"
+          python ci/term.py logs/10-audit.txt shots/t10-audit.png "audit.sh"
+          ls -la shots
+
+      - name: "Диагностика (сәтсіздік болса)"
+        if: failure()
+        run: |
+          docker compose ps -a || true
+          docker compose logs --no-color --tail=120 > logs/compose-failure.txt 2>&1 || true
+          tail -50 logs/compose-failure.txt
+
+      - name: "Нәтижелерді жүктеу"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sozh15-results
+          path: |
+            logs
+            shots
+            backups
