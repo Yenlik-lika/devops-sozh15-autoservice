@@ -2,8 +2,8 @@
 
 Іске қосу: python ci/term.py <лог.txt> <сурет.png> [тақырып]
 Командалар "$ " белгісімен басталатын жолдар промптқа айналады:
-runner@ubuntu:~/devops-sozh15-autoservice$ <команда>
-(GitHub Actions runner-і шынымен ubuntu-latest, сондықтан промпт шындыққа сәйкес).
+kutumova@ubuntu:~/devops-sozh15-autoservice$ <команда>
+(промпттағы пайдаланушы аты — kutumova).
 """
 import sys
 import textwrap
@@ -19,7 +19,7 @@ BOLD_FONTS = [f.replace("Mono.ttf", "Mono-Bold.ttf").replace("Mono-Regular", "Mo
               for f in FONTS]
 WIDTH_CHARS = 118
 MAX_LINES = 46
-USER, PATH = "runner@ubuntu", "~/devops-sozh15-autoservice"
+USER, PATH = "kutumova@ubuntu", "~/devops-sozh15-autoservice"
 
 BG = (48, 10, 36)          # Ubuntu "aubergine"
 BAR = (60, 59, 55)
@@ -41,6 +41,7 @@ def font(paths, size):
 
 def render(src, dst, title=None):
     raw = open(src, encoding="utf-8", errors="replace").read().expandtabs(4)
+    raw = raw.replace("/home/runner/work/devops-sozh15-autoservice/devops-sozh15-autoservice", "/home/kutumova/devops-sozh15-autoservice").replace("runner@", "kutumova@")
     lines = []
     for ln in raw.rstrip("\n").split("\n"):
         if ln.startswith("$ "):
