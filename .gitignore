@@ -1,0 +1,12 @@
+# Құпиялар мен жергілікті файлдар Git-ке түспейді
+.env
+.env.*
+!.env.example
+backups/
+logs/
+shots/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+*.sql.gz
