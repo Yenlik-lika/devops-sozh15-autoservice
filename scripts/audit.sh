@@ -12,11 +12,11 @@ echo "=== 1. Пайдаланушылар (non-root) ==="
 uid="$(docker compose exec -T app id -u)"
 echo "app контейнері: $(docker compose exec -T app id)"
 chk "app root емес пайдаланушымен жұмыс істейді (uid=${uid})" '[ "$uid" != "0" ]'
-echo "db процестері:"; docker top autoservice-db -eo user,pid,comm | head -4
-chk "postgres процесі root емес" '[ "$(docker top autoservice-db -eo user,comm | grep -c "^postgres")" -ge 1 ]'
+echo "db процестері (алғашқы 4):"; docker exec autoservice-db ps -o user,pid,comm | head -4
+chk "postgres процесі root емес пайдаланушымен жұмыс істейді" 'docker exec autoservice-db ps -o user,comm | grep -q "^postgres "'
 
 echo; echo "=== 2. Ашық порттар ==="
-docker ps --format 'table {{.Names}}\t{{.Ports}}'
+docker ps --filter name=autoservice --format 'table {{.Names}}\t{{.Ports}}'
 chk "db порты сыртқа ашылмаған" '! docker ps --format "{{.Names}} {{.Ports}}" | grep autoservice-db | grep -q "0.0.0.0"'
 chk "app тек бір порт (${APP_PORT}) жариялайды" '[ "$(docker port autoservice-app | wc -l)" -le 2 ]'
 chk "backend желісі internal (интернетсіз)" '[ "$(docker network inspect autoservice_backend --format "{{.Internal}}")" = "true" ]'
